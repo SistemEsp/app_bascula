@@ -1,0 +1,9 @@
+pandas
+sqlalchemy
+dbfread
+rarfile
+requests
+psycopg2-binary
+streamlit
+supabase
+python-dotenv

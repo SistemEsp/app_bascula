@@ -1,0 +1,13 @@
+# Credenciales e información sensible
+.env
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Archivos pesados y backups locales
+*.rar
+*.zip
+*.dbf
