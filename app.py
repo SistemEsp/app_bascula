@@ -1,5 +1,6 @@
 import streamlit as st
 from src.auth import iniciar_sesion, cerrar_sesion
+from src.data_queries import cargar_datos_movimientos
 
 st.set_page_config(
     page_title="Control Báscula - Relleno Sanitario",
@@ -7,7 +8,6 @@ st.set_page_config(
     layout="wide"
 )
 
-# Inicializar estado de sesión
 if "usuario" not in st.session_state:
     st.session_state["usuario"] = None
 
@@ -34,16 +34,67 @@ def mostrar_login():
 
 
 def mostrar_dashboard_principal():
+    # Barra Lateral
     st.sidebar.title("🚛 Menú Báscula")
     st.sidebar.write(f"**Usuario:** {st.session_state['usuario'].email}")
     
+    if st.sidebar.button("🔄 Recargar Datos"):
+        st.cache_data.clear()
+        st.rerun()
+        
     if st.sidebar.button("Cerrar Sesión"):
         cerrar_sesion()
         st.session_state["usuario"] = None
         st.rerun()
 
-    st.title("📊 Panel de Control y Monitoreo")
-    st.info("Bienvenido a la plataforma. La autenticación está activa y protegida.")
+    # Encabezado Principal
+    st.title("📊 Panel de Control y Monitoreo de Datos")
+    
+    # Cargar Datos
+    with st.spinner("Cargando registros de la base de datos..."):
+        df = cargar_datos_movimientos()
+
+    if df.empty:
+        st.warning("No hay registros disponibles en la base de datos.")
+        return
+
+    # --- SECCIÓN DE KPIS ---
+    total_registros = len(df)
+    
+    # Cálculo de tonelaje o peso neto si existen las columnas
+    if 'pesoentra' in df.columns and 'pesosalida' in df.columns:
+        peso_total_kg = (df['pesoentra'] - df['pesosalida']).abs().sum()
+        toneladas_totales = peso_total_kg / 1000
+    else:
+        toneladas_totales = 0
+
+    vehiculos_unicos = df['placavehi'].nunique() if 'placavehi' in df.columns else 0
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("📦 Total de Movimientos", f"{total_registros:,}")
+    col2.metric("⚖️ Toneladas Procesadas", f"{toneladas_totales:,.2f} TN")
+    col3.metric("🚛 Vehículos Únicos", f"{vehiculos_unicos:,}")
+
+    st.markdown("---")
+
+    # --- SECCIÓN DE GRÁFICOS Y TABLA ---
+    col_grafico, col_tabla = st.columns([1, 1])
+
+    with col_grafico:
+        st.subheader("📈 Top Productos Ingresados")
+        if 'producto' in df.columns:
+            top_productos = df['producto'].value_counts().head(7)
+            st.bar_chart(top_productos)
+        else:
+            st.info("Columna 'producto' no encontrada.")
+
+    with col_tabla:
+        st.subheader("📄 Últimos Registros")
+        columnas_visibles = [c for c in ['tiquete', 'fechaentra', 'placavehi', 'producto', 'pesoentra'] if c in df.columns]
+        if columnas_visibles:
+            st.dataframe(df[columnas_visibles].head(10), use_container_width=True)
+        else:
+            st.dataframe(df.head(10), use_container_width=True)
 
 
 # Ruteo de pantalla
