@@ -5,86 +5,89 @@ import requests
 import pandas as pd
 from sqlalchemy import create_engine
 from dbfread import DBF
+from dotenv import load_dotenv
 
-# --- 1. CONFIGURACIÓN GENERAL ---
-# Conexión a PostgreSQL en Supabase
-cadena_conexion = "postgresql+psycopg2://postgres.kdhcozdgnmwstnnpvafy:RellenoEspo2060@aws-0-ca-central-1.pooler.supabase.com:6543/postgres?sslmode=require"
+# Cargar credenciales desde el archivo .env
+load_dotenv()
 
-# API de Supabase Storage
-supabase_url = "https://kdhcozdgnmwstnnpvafy.supabase.co"
-supabase_key = "sb_secret_LnfjQfouL4dLrLjzFXJ0Ww__7TznwLh"  # Service role key
-nombre_bucket = "backups_bascula_relleno"
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+BD_PASSWORD = os.getenv("BD_PASSWORD")
+NOMBRE_BUCKET = "backups_bascula_relleno"
 
-# Rutas locales del sistema
-carpeta_rars = r"C:\Users\ESPO\Desktop\RELLENO APP\zipArch"
-carpeta_extraccion = r"C:\Users\ESPO\Desktop\RELLENO APP\zipExtraccion"
-nombre_dbf = "movimientos.dbf"
+# Cadena de conexión dinámica
+CADENA_CONEXION = f"postgresql+psycopg2://postgres.kdhcozdgnmwstnnpvafy:{BD_PASSWORD}@aws-0-ca-central-1.pooler.supabase.com:6543/postgres?sslmode=require"
 
-# Motor de descompresión WinRAR
+# Rutas locales
+CARPETA_RARS = r"C:\Users\ESPO\Desktop\RELLENO APP\zipArch"
+CARPETA_EXTRACCION = r"C:\Users\ESPO\Desktop\RELLENO APP\zipExtraccion"
+NOMBRE_DBF = "movimientos.dbf"
+
 rarfile.UNRAR_TOOL = r"C:\Program Files\WinRAR\UnRAR.exe"
 
 
-def procesar_y_sincronizar():
+def ejecutar_sincronizacion():
+    """Ejecuta el proceso completo de descompresión, carga SQL y respaldo en Storage."""
+    if not all([SUPABASE_URL, SUPABASE_KEY, BD_PASSWORD]):
+        print("❌ Error: Faltan variables de entorno en el archivo .env")
+        return False
+
     print("⏳ Buscando el backup RAR más reciente...")
-    
     try:
-        # 1. Identificar el archivo .rar más reciente
-        lista_rars = glob.glob(os.path.join(carpeta_rars, "*.rar"))
+        lista_rars = glob.glob(os.path.join(CARPETA_RARS, "*.rar"))
         if not lista_rars:
-            print("❌ No se encontraron archivos RAR en la carpeta especificada.")
-            return
+            print("❌ No se encontraron archivos RAR.")
+            return False
 
         ultimo_rar = max(lista_rars, key=os.path.getctime)
         nombre_rar = os.path.basename(ultimo_rar)
         print(f"📦 Archivo encontrado: {nombre_rar}")
 
-        # 2. Descomprimir el archivo RAR
-        print("⏳ Descomprimiendo archivo RAR...")
+        # Descomprimir
+        print("⏳ Descomprimiendo...")
         with rarfile.RarFile(ultimo_rar, 'r') as rf:
-            rf.extractall(carpeta_extraccion)
+            rf.extractall(CARPETA_EXTRACCION)
         
-        # Ruta interna del archivo dentro del paquete extraído
-        ruta_dbf_extraido = os.path.join(carpeta_extraccion, "BASCULA", "DATOS", nombre_dbf)
-        
-        if not os.path.exists(ruta_dbf_extraido):
-            print(f"❌ No se encontró '{nombre_dbf}' en la ruta: {ruta_dbf_extraido}")
-            return
+        ruta_dbf = os.path.join(CARPETA_EXTRACCION, "BASCULA", "DATOS", NOMBRE_DBF)
+        if not os.path.exists(ruta_dbf):
+            print(f"❌ No se encontró '{NOMBRE_DBF}' en: {ruta_dbf}")
+            return False
 
-        # 3. Leer la tabla DBF y sincronizar registros en la base de datos
-        print("⏳ Leyendo registros de FoxPro (DBF)...")
-        tabla_dbf = DBF(ruta_dbf_extraido, char_decode_errors='ignore')
+        # Leer DBF y actualizar PostgreSQL
+        print("⏳ Procesando registros...")
+        tabla_dbf = DBF(ruta_dbf, char_decode_errors='ignore')
         df = pd.DataFrame(iter(tabla_dbf))
         df.columns = [str(col).strip().lower() for col in df.columns]
-        print(f"✅ Se procesaron {len(df)} registros.")
-        
-        print("⏳ Actualizando tabla 'movimientos_bascula' en Supabase...")
-        motor = create_engine(cadena_conexion)
-        df.to_sql('movimientos_bascula', motor, if_exists='replace', index=False)
-        print("🚀 ¡Base de datos SQL actualizada exitosamente!")
 
-        # 4. Subir el archivo .rar comprimido a Supabase Storage
-        print("⏳ Subiendo respaldo RAR a Supabase Storage...")
-        url_subida = f"{supabase_url}/storage/v1/object/{nombre_bucket}/{nombre_rar}"
-        encabezados = {
-            "Authorization": f"Bearer {supabase_key}",
-            "apikey": supabase_key,
+        print("⏳ Sincronizando con PostgreSQL...")
+        motor = create_engine(CADENA_CONEXION)
+        df.to_sql('movimientos_bascula', motor, if_exists='replace', index=False)
+
+        # Subir respaldo a Storage
+        print("⏳ Subiendo a Supabase Storage...")
+        url_subida = f"{SUPABASE_URL}/storage/v1/object/{NOMBRE_BUCKET}/{nombre_rar}"
+        headers = {
+            "Authorization": f"Bearer {SUPABASE_KEY}",
+            "apikey": SUPABASE_KEY,
             "Content-Type": "application/x-rar-compressed",
             "x-upsert": "true"
         }
         
         with open(ultimo_rar, 'rb') as f:
-            respuesta = requests.post(url_subida, headers=encabezados, data=f)
+            res = requests.post(url_subida, headers=headers, data=f)
             
-        if respuesta.status_code == 200:
-            print(f"📦 ¡Backup '{nombre_rar}' guardado en el bucket '{nombre_bucket}'!")
-            print("🎉 ¡Sincronización de datos y respaldo en la nube completados al 100%!")
+        if res.status_code == 200:
+            print("🚀 Sincronización y respaldo exitosos.")
+            return True
         else:
-            print(f"❌ Error al subir a Storage (Código {respuesta.status_code}): {respuesta.text}")
+            print(f"❌ Error en Storage ({res.status_code}): {res.text}")
+            return False
 
     except Exception as e:
-        print(f"\n❌ Error durante la ejecución: {e}")
+        print(f"❌ Error durante la ejecución: {e}")
+        return False
 
 
 if __name__ == '__main__':
-    os.makedirs(carpeta_extraccion, exist_ok=True)
-    procesar_y_sincronizar()
+    os.makedirs(CARPETA_EXTRACCION, exist_ok=True)
+    ejecutar_sincronizacion()
