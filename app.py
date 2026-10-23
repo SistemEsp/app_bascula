@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from src.auth import iniciar_sesion, cerrar_sesion, obtener_rol_usuario
 from src.data_queries import cargar_datos_movimientos, obtener_catalogo_placas
 from src.sync_engine import ejecutar_sincronizacion
+from src.reports import generar_pdf_pesajes
 
 st.set_page_config(page_title="Control Báscula", page_icon="🚛", layout="wide")
 
@@ -49,7 +50,6 @@ def vista_dashboard(df):
     
     total_ton = completados['peso_neto'].sum() / 1000 if not completados.empty else 0.0
     
-    # Tarjetas KPI Responsivas
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("📦 Total Tiquetes", f"{len(df):,}")
     c2.metric("⚖️ Toneladas Netas", f"{total_ton:,.2f} TN")
@@ -72,6 +72,8 @@ def vista_dashboard(df):
 # ==========================================
 # EXPLORADOR Y TRAZABILIDAD (Filtros y Excel)
 # ==========================================
+# Asegúrate de agregar esta importación al principio de app.py:
+
 def vista_reportes(df, catalogo_placas):
     st.title("📄 Trazabilidad y Reportes")
 
@@ -79,11 +81,11 @@ def vista_reportes(df, catalogo_placas):
         st.info("Utilice el panel lateral para seleccionar un rango de fechas con datos.")
         return
 
-    # Motor de Filtros Cruzados
+    # Motor de Filtros
     with st.expander("🔍 Buscador Avanzado", expanded=True):
         f1, f2, f3 = st.columns(3)
         with f1:
-            placa_sel = st.selectbox("🚛 Buscar Placa (Autocompletado)", ["Todas"] + catalogo_placas)
+            placa_sel = st.selectbox("🚛 Placa", ["Todas"] + catalogo_placas)
         with f2:
             orgs = ["Todas"] + sorted([o for o in df['provclie'].unique() if o])
             org_sel = st.selectbox("🏢 Organización / Cliente", orgs)
@@ -94,7 +96,7 @@ def vista_reportes(df, catalogo_placas):
         f4, f5, f6 = st.columns(3)
         with f4:
             origenes = ["Todos"] + sorted([o for o in df['origen'].unique() if o])
-            ori_sel = st.selectbox("📍 Origen de la Carga", origenes)
+            ori_sel = st.selectbox("📍 Origen", origenes)
         with f5:
             estados = ["Todos", "COMPLETADO", "EN PLANTA"]
             estado_sel = st.selectbox("📌 Estado", estados)
@@ -113,34 +115,59 @@ def vista_reportes(df, catalogo_placas):
 
     st.markdown(f"**Registros encontrados:** `{len(df_f)}`")
 
-    # Formatear vista de datos
+    # Formateo visual y ordenamiento de columnas
     df_display = df_f.copy()
     if not df_display.empty:
+        # Guardamos un respaldo numérico puro del peso neto para sumar en el PDF
+        df_display['Peso Neto (Num)'] = df_display['peso_neto'] 
+        
         df_display['peso_neto'] = df_display['peso_neto'].apply(lambda x: f"{x:,.0f} kg" if pd.notnull(x) else "PENDIENTE")
         df_display['pesoentra'] = df_display['pesoentra'].apply(lambda x: f"{x:,.0f} kg" if pd.notnull(x) else "")
         df_display['pesosalida'] = df_display['pesosalida'].apply(lambda x: f"{x:,.0f} kg" if pd.notnull(x) and x > 0 else "")
         
-        # Organizar columnas operativas
-        cols_orden = ["tiquete", "estado", "fechaentra", "horaentra", "placavehi", "provclie", "producto", "origen", "pesoentra", "pesosalida", "peso_neto", "observacio"]
-        df_display = df_display[[c for c in cols_orden if c in df_display.columns]]
+        columnas_nombres = {
+            "tiquete": "Tiquete",
+            "estado": "Estado",
+            "fechaentra": "Fecha Ingreso",
+            "horaentra": "Hora Ing.",
+            "horasalida": "Hora Sal.",
+            "placavehi": "Placa",
+            "provclie": "Organización / Cliente",
+            "conductor": "Conductor",
+            "producto": "Producto / Material",
+            "origen": "Origen",
+            "destino": "Destino",
+            "pesoentra": "Peso Entrada",
+            "pesosalida": "Peso Salida",
+            "peso_neto": "Peso Neto",
+            "Peso Neto (Num)": "Peso Neto (Num)" # Columna oculta técnica
+        }
+        
+        df_display = df_display[[c for c in columnas_nombres.keys() if c in df_display.columns]]
+        df_display = df_display.rename(columns=columnas_nombres)
 
-    # Botones de exportación (CSV y EXCEL)
-    c_csv, c_excel, _ = st.columns([2, 2, 6])
+    # Botones de Descarga (Ahora con PDF)
+    c_csv, c_excel, c_pdf, _ = st.columns([2, 2, 2, 4])
     if not df_f.empty:
         with c_csv:
-            csv_data = df_f.to_csv(index=False).encode('utf-8')
-            st.download_button("⬇️ Exportar CSV", data=csv_data, file_name="pesajes.csv", mime="text/csv")
+            csv_data = df_display.drop(columns=['Peso Neto (Num)'], errors='ignore').to_csv(index=False).encode('utf-8')
+            st.download_button("⬇️ Descargar CSV", data=csv_data, file_name="pesajes.csv", mime="text/csv")
+        
         with c_excel:
             buf = io.BytesIO()
             with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-                df_f.to_excel(writer, index=False, sheet_name='Reporte')
-            st.download_button("📥 Exportar Excel", data=buf.getvalue(), file_name="pesajes.xlsx", mime="application/vnd.ms-excel")
+                df_display.drop(columns=['Peso Neto (Num)'], errors='ignore').to_excel(writer, index=False, sheet_name='Reporte')
+            st.download_button("📥 Descargar Excel", data=buf.getvalue(), file_name="pesajes.xlsx", mime="application/vnd.ms-excel")
+            
+        with c_pdf:
+            # Resumen de filtros para el PDF
+            texto_filtros = f"Placa: {placa_sel} | Cliente: {org_sel} | Producto: {prod_sel} | Estado: {estado_sel}"
+            pdf_bytes = generar_pdf_pesajes(df_display, titulo_filtros=texto_filtros)
+            st.download_button("📄 Generar PDF", data=pdf_bytes, file_name="reporte_oficial.pdf", mime="application/pdf")
 
-    st.dataframe(df_display, use_container_width=True, hide_index=True)
-
-
+    st.dataframe(df_display.drop(columns=['Peso Neto (Num)'], errors='ignore'), use_container_width=True, hide_index=True)
 # ==========================================
-# RUTEO Y NAVEGACIÓN GLOBAL
+# RUTEO
 # ==========================================
 if st.session_state["usuario"] is None:
     mostrar_login()
@@ -148,9 +175,8 @@ else:
     rol = obtener_rol_usuario(st.session_state["usuario"])
     
     st.sidebar.title("🚛 Control de Pesaje")
-    
     st.sidebar.subheader("📅 Rango de Fechas")
-    # Para evitar bloqueos, por defecto cargamos la última semana
+    
     hoy = datetime.now().date()
     f_inicio = st.sidebar.date_input("Desde", hoy - timedelta(days=7))
     f_fin = st.sidebar.date_input("Hasta", hoy)
@@ -172,12 +198,10 @@ else:
         st.session_state["usuario"] = None
         st.rerun()
 
-    # Carga de datos base en memoria según fecha
     with st.spinner("Cargando datos operativos..."):
         df_base = cargar_datos_movimientos(f_inicio, f_fin)
         catalogo_placas = obtener_catalogo_placas()
 
-    # Mostrar pantallas
     if seleccion == "📊 Dashboard":
         vista_dashboard(df_base)
     elif seleccion == "📄 Reportes y Trazabilidad":

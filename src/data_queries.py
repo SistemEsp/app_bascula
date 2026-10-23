@@ -11,35 +11,45 @@ CADENA_CONEXION = f"postgresql+psycopg2://postgres.kdhcozdgnmwstnnpvafy:{BD_PASS
 
 @st.cache_data(ttl=300)
 def obtener_catalogo_placas():
-    """Consulta rápida solo para extraer el historial de placas para el autocompletado."""
     try:
         engine = create_engine(CADENA_CONEXION)
         query = "SELECT DISTINCT placavehi FROM movimientos_bascula WHERE placavehi IS NOT NULL ORDER BY placavehi;"
         df = pd.read_sql(text(query), engine)
         return df['placavehi'].dropna().tolist()
-    except Exception as e:
+    except Exception:
         return []
 
 @st.cache_data(ttl=300)
 def cargar_datos_movimientos(fecha_inicio, fecha_fin):
     """
-    Descarga únicamente el rango de fechas solicitado con los campos exactos de trazabilidad.
+    Descarga movimientos cruzando con los catálogos para obtener nombres reales.
     """
     try:
         engine = create_engine(CADENA_CONEXION)
         
-        columnas = [
-            "tiquete", "fechaentra", "horaentra", "fechasali", "horasalida",
-            "placavehi", "producto", "provclie", "origen", "destino", "observacio",
-            "pesoentra", "pesosalida"
-        ]
-        cols_sql = ", ".join(columnas)
-        
-        query = f"""
-            SELECT {cols_sql} 
-            FROM movimientos_bascula 
-            WHERE fechaentra BETWEEN :f_inicio AND :f_fin
-            ORDER BY fechaentra DESC, horaentra DESC;
+        # Consulta SQL con JOINs y COALESCE (Si no hay nombre, muestra el ID)
+        query = """
+            SELECT 
+                m.tiquete, 
+                m.fechaentra, 
+                m.horaentra, 
+                m.fechasali, 
+                m.horasalida,
+                m.placavehi, 
+                m.origen, 
+                m.destino, 
+                m.observacio,
+                m.pesoentra, 
+                m.pesosalida,
+                COALESCE(p.nombre, m.producto) AS producto,
+                COALESCE(c.nombre, m.provclie) AS provclie,
+                COALESCE(cond.nombre, m.conductor) AS conductor
+            FROM movimientos_bascula m
+            LEFT JOIN cat_productos p ON m.producto = p.producto
+            LEFT JOIN cat_provclie c ON m.provclie = c.provclie
+            LEFT JOIN cat_conductor cond ON m.conductor = cond.cedula
+            WHERE m.fechaentra BETWEEN :f_inicio AND :f_fin
+            ORDER BY m.fechaentra DESC, m.horaentra DESC;
         """
         
         df = pd.read_sql(text(query), engine, params={"f_inicio": fecha_inicio, "f_fin": fecha_fin})
@@ -47,27 +57,25 @@ def cargar_datos_movimientos(fecha_inicio, fecha_fin):
         if df.empty:
             return pd.DataFrame()
 
-        # Limpieza y formato de Fechas (Garantizar YYYY-MM-DD)
+        # Limpieza de Fechas
         df['fechaentra'] = pd.to_datetime(df['fechaentra']).dt.strftime('%Y-%m-%d')
         df['fechasali'] = pd.to_datetime(df['fechasali']).dt.strftime('%Y-%m-%d')
         
-        # Tipos numéricos
+        # Numéricos
         df['pesoentra'] = pd.to_numeric(df['pesoentra'], errors='coerce')
         df['pesosalida'] = pd.to_numeric(df['pesosalida'], errors='coerce')
 
-        # Reglas de Negocio: Estado Operativo
+        # Estado y Peso Neto
         df['estado'] = df['pesosalida'].apply(
             lambda x: 'COMPLETADO' if pd.notnull(x) and x > 0 else 'EN PLANTA'
         )
-
-        # Cálculo de Peso Neto Seguro
         df['peso_neto'] = df.apply(
             lambda r: abs(r['pesoentra'] - r['pesosalida']) if r['estado'] == 'COMPLETADO' else None,
             axis=1
         )
 
-        # Limpiar textos nulos (NaN a cadena vacía) para mejor visualización
-        cols_texto = ['producto', 'provclie', 'origen', 'destino', 'observacio']
+        # Limpiar textos nulos
+        cols_texto = ['producto', 'provclie', 'conductor', 'origen', 'destino', 'observacio']
         for c in cols_texto:
             df[c] = df[c].fillna('').astype(str).str.strip()
 
